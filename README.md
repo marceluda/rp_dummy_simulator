@@ -50,6 +50,15 @@ Connect the other device you want to test for acquisition and control.
 Now, operate the device you want to test. You can see on the Oscilloscope all the time the voltage
 signal the device is sending to the simulator and the response of the system.
 
+### Volts on the Scope (v0.1.5)
+
+The simulator works with integers (-8192..8191) and does not depend on the calibration. Only the volts shown on the
+Scope do (Raw Mode off): `in1` / `in2` (and *Input Signal* with Input `in1` / `in2`) use the calibration of that input
+read from the EEPROM (range, probe, ADC offset), a signal routed to `Out1` / `Out2` (e.g. `Output`) the calibration of
+that DAC (the volts at the connector), and every other signal the nominal 8192 counts = 1 V. Raw Mode shows the plain
+integers everywhere (traces, Measure, trigger level in counts). If the calibration of the board is not recognised a
+warning appears next to the title and nominal values are used.
+
 # Download and install
 
 You can download the compiled version from:

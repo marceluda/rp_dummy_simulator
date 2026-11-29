@@ -556,6 +556,32 @@ int osc_fpga_cnv_v_to_cnt(float voltage, float adc_max_v,
 }
 
 
+/*----------------------------------------------------------------------------*/
+/**
+ * @brief Trigger level given in ADC counts (Raw Mode) -> the voltage that osc_fpga_cnv_v_to_cnt() turns into
+ *        exactly those counts (its inverse). v0.1.5: port of lock_in+pid 2.2.14 / 2.2.15 (rp_dummy2 1.0.1).
+ *        Before, the counts of the Raw Mode were taken as volts.
+ *
+ * A level beyond the 14-bit range once the calibration offset is added saturates (as in volts mode): with a
+ * calibration offset of +c counts the highest threshold is 8191 - c. A level with a fraction is rounded to the
+ * nearest count with halves upwards (floor(x + 0.5), as Math.round() of the page).
+ *
+ * @param[in] cnts           Level in raw ADC counts (-8192..8191, as shown in Raw Mode: no calibration offset)
+ * @param[in] adc_max_v      Maximal ADC voltage passed to osc_fpga_cnv_v_to_cnt(), specified in [V]
+ * @param[in] calib_dc_off   Calibrated DC offset passed to osc_fpga_cnv_v_to_cnt(), in ADC counts
+ * @param[in] user_dc_off    User DC offset passed to osc_fpga_cnv_v_to_cnt(), in [V]
+ * @retval    float          Voltage [V] for osc_fpga_cnv_v_to_cnt() / osc_fpga_update_params()
+ */
+float osc_fpga_cnv_cnt_to_trig_v(float cnts, float adc_max_v,
+                                 int calib_dc_off, float user_dc_off)
+{
+    float c = floorf(cnts + 0.5f);       /* halves upwards, as the page (Math.round), not roundf() */
+    if(c >  (float)((1<<(c_osc_fpga_adc_bits-1))-1)) c = (float)((1<<(c_osc_fpga_adc_bits-1))-1);
+    if(c < -(float)(1<<(c_osc_fpga_adc_bits-1)))     c = -(float)(1<<(c_osc_fpga_adc_bits-1));
+    return (c + calib_dc_off) * (2*adc_max_v) / (float)(1<<c_osc_fpga_adc_bits) + user_dc_off;
+}
+
+
 
 /*----------------------------------------------------------------------------*/
 /**
@@ -576,6 +602,10 @@ float osc_fpga_cnv_cnt_to_v(int cnts, float adc_max_v,
 {
     int m;
     float ret_val;
+
+    /* v0.1.5: keep the 14 ADC bits (as lock_in+pid): a sample sign-extended beyond 14 bits, or an already signed int
+     * (test/calib_test.c), is read as the same 14-bit value. The 14-bit samples of the FPGA are unchanged. */
+    cnts &= ((1<<c_osc_fpga_adc_bits)-1);
 
     /* check sign */
     if(cnts & (1<<(c_osc_fpga_adc_bits-1))) {

@@ -29,6 +29,7 @@
 #include "generate.h"
 #include "pid.h"
 #include "dummy.h"
+#include "sig_scale.h"   /* v0.1.5: scale of the signal shown on each scope channel */
 
 
 /* Describe app. parameters with some info/limitations */
@@ -90,10 +91,10 @@ static rp_app_params_t rp_main_params[PARAMS_NUM+1] = {
         "auto_flag", 0, 1, 0, 0, 1 },
     { /* min_y, max_y - Controller defined Y range when using auto-set or after
        * gain change y range */
-        "min_y", 0, 0, 0, -1000, +1000 },
+        "min_y", 0, 0, 0, -20000, +20000 },   /* v0.1.5: counts in Raw Mode (were +-1000) */
     { /* min_y, max_y - Controller defined Y range when using auto-set or after
        * gain change y range */
-        "max_y", 0, 0, 0, -1000, +1000 },
+        "max_y", 0, 0, 0, -20000, +20000 },
     { /* forcex_flag:
        * Server sets this flag when X axis time units change
        * Client checks this flag, when set the server's xmin:xmax define the visualization range
@@ -151,10 +152,11 @@ static rp_app_params_t rp_main_params[PARAMS_NUM+1] = {
         "gui_xmin",      0, 0, 1, -10000000, +10000000 },
     { /* gui_xmax - Xmax as specified by GUI - not rounded to sampling engine quanta. */
         "gui_xmax",    131, 0, 1, -10000000, +10000000 },
+    { /* min_y_norm, max_y_norm - Normalized controller defined Y range when using auto-set
+       * (v0.1.5: in counts in Raw Mode, so +-20000: +-8192 counts * 1.2 were clipped to +-1000) */
+        "min_y_norm", 0, 0, 0, -20000, +20000 },
     { /* min_y_norm, max_y_norm - Normalized controller defined Y range when using auto-set */
-        "min_y_norm", 0, 0, 0, -1000, +1000 },
-    { /* min_y_norm, max_y_norm - Normalized controller defined Y range when using auto-set */
-        "max_y_norm", 0, 0, 0, -1000, +1000 },
+        "max_y_norm", 0, 0, 0, -20000, +20000 },
     { /* gen_DC_norm_1 - DC offset for channel 1 expressed in normalized 1V */
         "gen_DC_norm_1", 0, 1, 0, -100, 100 },
     { /* gen_DC_norm_2 - DC offset for channel 2 expressed in normalized 1V */
@@ -345,6 +347,10 @@ static rp_app_params_t rp_main_params[PARAMS_NUM+1] = {
     
     // [MAINDEF DOCK END]
 
+    /* v0.1.5: calibration in use (src/calib.h, read only): 0 user zone of the EEPROM, 1 factory zone, 2 nominal.
+     * Outside the dock (config_tool.py), after the dummy parameters: rp_set_params() skips it (read only) */
+    { "calib_status"                  ,      2, 0, 1,            0,            2 },
+
     { /* Must be last! */
         NULL, 0.0, -1, -1, 0.0, 0.0 }
 };
@@ -372,11 +378,9 @@ int rp_app_init(void)
 {
     fprintf(stderr, "Loading scope (with dummy extensions) version %s-%s.\n", VERSION_STR, REVISION_STR);
 
-    rp_default_calib_params(&rp_main_calib_params);
-    if(rp_read_calib_params(&rp_main_calib_params) < 0) {
-        fprintf(stderr, "rp_read_calib_params() failed, using default"
-                " parameters\n");
-    }
+    /* v0.1.5: decodes the old and the universal (5 / 6, Gen2 boards) formats of the EEPROM; without a valid
+     * calibration it fills nominal values and says so on stderr (one line "Calibration: ..." in any case) */
+    rp_read_calib_params(&rp_main_calib_params);
 
     TRACE("LOLO(rp_app_init): Now: rp_osc_worker_init\n");
 
@@ -643,18 +647,11 @@ int transform_acq_params(rp_app_params_t *p)
 
 void get_scales(rp_app_params_t *p, float *scale1, float *scale2, float *maxv) {
 
-    /* Max ADC for Ch1, Ch2, both combined, normalized & selected */
-    uint32_t fe_fsg1 = (p[GAIN_CH1].value == 0) ?
-            rp_main_calib_params.fe_ch1_fs_g_hi :
-            rp_main_calib_params.fe_ch1_fs_g_lo;
-    float ch1_max_adc_v =
-            osc_fpga_calc_adc_max_v(fe_fsg1, p[PRB_ATT_CH1].value);
-
-    uint32_t fe_fsg2 = (p[GAIN_CH2].value == 0) ?
-            rp_main_calib_params.fe_ch2_fs_g_hi :
-            rp_main_calib_params.fe_ch2_fs_g_lo;
-    float ch2_max_adc_v =
-            osc_fpga_calc_adc_max_v(fe_fsg2, p[PRB_ATT_CH2].value);
+    /* Max V for scope channels A, B (v0.1.5: of the signal each one shows, sig_scale.h, as the worker; it was the
+     * IN1 / IN2 full scale for any signal), both combined, normalized & selected */
+    float ch1_max_adc_v = 1, ch2_max_adc_v = 1;
+    rp_sig_osc_scale(&rp_main_calib_params, p, 0, &ch1_max_adc_v, NULL);
+    rp_sig_osc_scale(&rp_main_calib_params, p, 1, &ch2_max_adc_v, NULL);
 
     float max_adc_norm = osc_fpga_calc_adc_max_v(rp_main_calib_params.fe_ch1_fs_g_hi, 0);
 
@@ -673,6 +670,9 @@ void transform_to_iface_units(rp_app_params_t *p)
     /* Re-calculate output parameters */
     p[GUI_RST_Y_RANGE].value = 2.0 * maxv;
 
+    /* v0.1.5: Raw Mode: the auto-set gives the Y range in ADC counts, not scaled (port of lock_in+pid 2.2.14) */
+    if(p[DUMMY_OSC_RAW_MODE].value > 0)
+        scale = 1;
     p[MIN_Y_PARAM].value = p[MIN_Y_NORM].value * scale;
     p[MAX_Y_PARAM].value = p[MAX_Y_NORM].value * scale;
 
@@ -740,7 +740,11 @@ int rp_set_params(rp_app_params_t *p, int len)
             continue;
 
         if(rp_main_params[p_idx].value != p[i].value) {
-            if(p_idx < PARAMS_AWG_PARAMS)
+            /* v0.1.5: Raw Mode and the switches that choose the scale of the scope signals (sig_scale.h) also go to
+             * the worker at once (before, only with the next scope parameter). The dummy registers are written as
+             * before (dummy_params_change below). */
+            if(p_idx < PARAMS_AWG_PARAMS || p_idx == DUMMY_OSC_RAW_MODE || p_idx == DUMMY_OSCA_SW ||
+               p_idx == DUMMY_OSCB_SW || p_idx == DUMMY_OUT1_SW || p_idx == DUMMY_OUT2_SW || p_idx == DUMMY_ENTRADA)
                 params_change = 1;
             if ( (p_idx >= PARAMS_AWG_PARAMS) && (p_idx < PARAMS_PID_PARAMS) )
                 awg_params_change = 1;
@@ -1007,6 +1011,9 @@ int rp_get_params(rp_app_params_t **p)
     }
     pthread_mutex_unlock(&rp_main_params_mutex);
     p_copy[PARAMS_NUM].name = NULL;
+
+    /* v0.1.5: calibration in use (read only; the page warns when it is not the user zone) */
+    p_copy[CALIB_STATUS_PARAM].value = (float)rp_main_calib_params.source;
 
     /* Return the original public Xmin & Xmax to client (not the internally modified ones). */
     p_copy[MIN_GUI_PARAM].value = p_copy[GUI_XMIN].value;

@@ -49,7 +49,7 @@ typedef struct rp_osc_meas_res_s {
 /* Parameters indexes - these defines should be in the same order as
  * rp_app_params_t structure defined in main.c */
 //define PARAMS_NUM        81
-#define PARAMS_NUM        120
+#define PARAMS_NUM        121   /* v0.1.5: + calib_status (after the dummy parameters) */
 #define MIN_GUI_PARAM     0
 #define MAX_GUI_PARAM     1
 #define TRIG_MODE_PARAM   2
@@ -177,6 +177,8 @@ typedef struct rp_osc_meas_res_s {
 #define DUMMY_READ_CTRL                 119
 
 // [MAINDEFH DOCK END]
+
+#define CALIB_STATUS_PARAM              120   /* v0.1.5: 0 user zone, 1 factory zone, 2 nominal (src/calib.h) */
 
 
 /* Defines from which parameters on are AWG parameters (used in set_param() to

@@ -54,3 +54,25 @@
     `slow_out*_aux` 32 bits. Undriven nets driven explicitly with 0 (`slow_out1/2`, `noise_std`, `digital_modulation`)
   - Removed dead code of the lock-in template (click handler of the missing #btn_set_trig button, which set
     dummy_trig_sw = 2, and its plotclick handler)
+
+## v0.1.5
+  - The simulation is unchanged: the FPGA receives and gives the same integers (only volts shown / typed changed;
+    FPGA not rebuilt, `fpga.bit.bin` / `red_pitaya.bit` as 0.1.4)
+  - FIXED calibration of the board (port of lock_in+pid 2.2.17, same `src/calib.c` / `src/calib.h`): formats 5 / 6
+    of the EEPROM (OS 2.x, STEMlab 125-14 Gen2) and 1 / no header; user zone, else factory zone, else nominal values
+    with a warning next to the page title (read-only param `calib_status`) and one line `Calibration: ...` in the log.
+    ADC offset subtracted (it was added), LV offset in LV. Gen2: DAC full scale 2 V
+  - Volts of the Scope by the signal shown (`src/sig_scale.h`, Raw Mode off): in1 / in2 (also *Input Signal* with
+    Input in1 / in2) with the full scale of that input (range x probe) and its ADC offset; *Input Signal* with
+    in1+in2 / in1-in2 the mean IN1 / IN2 full scale; a signal routed to Out1 / Out2 (same source in `dummy_out1_sw` /
+    `dummy_out2_sw`, e.g. *Output*) the DAC full scale and offset of that output (volts at the connector); everything
+    else (Simulated Ramp / Output not routed, Peak Out, noises, Drift, Baseline) nominal 8192 counts = 1 V. Before,
+    channel A / B used the IN1 / IN2 full scale and offset for any signal (Simulated Ramp x20 with Ch1 HV)
+  - Raw Mode = plain integers everywhere: Measure without correction (`int` / `intpp`), trigger level in ADC counts
+    (it was taken as volts), Y axis +-8192 counts / label in counts / `Voltage [ int ]`; switches of the Scope /
+    outputs / Input reach the controller at once
+  - AUTO: trigger level and Y range with the real full scale and the exact raw threshold
+  - *Peak Out* / *Noise std* labels: nominal 1/8192 V per count (was 1/8191); `format_oom()` without exponential
+    notation (bug 11 of the lock-in Apps: e.g. -5 counts gave `-6.1e+2 uV`)
+  - Tests (new `dummy_simulator/test/`): `calib_test.c` 38/38, `trig_level_test.c`, `sig_scale_test.c` 105/105,
+    `raw_trigger_sim.js` 54/54

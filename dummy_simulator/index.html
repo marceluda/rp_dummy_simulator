@@ -16,7 +16,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Oscilloscope+Dummy</title>
+  <title>Oscilloscope+Dummy (v0.1.5)</title>
   <link href="../assets/bootstrap-3.0.0/css/bootstrap.css" rel="stylesheet" type="text/css">
   <link href="../assets/style.css?6" rel="stylesheet" type="text/css">
   <script src="../assets/bootstrap-3.0.0/js/jquery.js"></script>
@@ -146,7 +146,8 @@
   var display_keep_keys = ('meas_min_ch1,meas_max_ch1,meas_amp_ch1,meas_avg_ch1,meas_freq_ch1,meas_per_ch1,'+
                            'meas_min_ch2,meas_max_ch2,meas_amp_ch2,meas_avg_ch2,meas_freq_ch2,meas_per_ch2,'+
                            'dummy_in1,dummy_in2,dummy_out1,dummy_out2,dummy_slow_out1,dummy_slow_out2,'+
-                           'dummy_slow_out3,dummy_slow_out4,dummy_oscA,dummy_oscB,dummy_val_fun,dummy_noise_std').split(',');
+                           'dummy_slow_out3,dummy_slow_out4,dummy_oscA,dummy_oscB,dummy_val_fun,dummy_noise_std,'+
+                           'calib_status').split(',');  // v0.1.5: calibration in use (0 user zone, 1 factory zone, 2 nominal)
   // Unsent user changes. A change made while a POST is in flight only sets send_que; the POST (or GET) response
   // then calls loadParams(), which used to overwrite params.local with the server values and the queued
   // sendParams() found nothing to send (the 2nd of two quick changes was lost). unsent_base holds the values
@@ -301,17 +302,19 @@
         $('#apply_trig_level').hide();
         $(this).parent().removeClass('input-group');
 
+        // v0.1.5: V, or ADC counts in Raw Mode ([RAW TRIGGER]); leaving the field with the text it shows keeps
+        // trig_level (the volts are shown rounded, trigLevelText())
         var tlev = parseLocalFloat($(this).val());
-        var scale = (params.local.trig_source == 0 ? params.local.scale_ch1 : params.local.scale_ch2);
         if(! isNaN(tlev)) {
-          params.local.trig_level = tlev / scale;
+          if(tlev !== Number(trigLevelText(params.local.trig_level, params.local)))
+            params.local.trig_level = pageToTrigLevel(tlev, params.local, params.original);
+          $(this).val(floatToLocalString(trigLevelText(params.local.trig_level, params.local)));
           updateTriggerSlider(undefined, false);
           redrawPlot();
           sendParams();
         }
         else {
-          tlev = params.local.trig_level * scale;
-          $(this).val(tlev)
+          $(this).val(floatToLocalString(trigLevelText(params.local.trig_level, params.local)));
         }
         user_editing = false;
       })
@@ -1316,6 +1319,15 @@
     $(input_buttons).on('click', function() {
       $(this).toggleClass('btn-default btn-primary');
       params.local[this.id] = ($(this).is('.btn-primary') ? 1 : 0);
+      if(this.id === 'dummy_osc_raw_mode') {
+        // v0.1.5: the trigger level is in ADC counts in Raw Mode: converted, so the scope triggers at the same point;
+        // Y axis, Level field, units and slider in the new units
+        $(this).data('checked', params.local[this.id] == 1);   // display_update() reads it
+        if(params.local.trig_level !== undefined)
+          params.local.trig_level = trigLevelForRaw(params.local.trig_level, params.local, params.local[this.id] == 1);
+        last_raw_mode = (params.local[this.id] == 1);   // loadParams() rescales only on a change made elsewhere
+        rawModeRescaleY();
+      }
       sendParams();
     });
 
@@ -1993,12 +2005,91 @@
   }
 
   function format_oom(num,unit="&nbsp;",pre=3){
+      // v0.1.5: fix of bug 11 of the lock-in Apps (lock_in+pid 2.2.18): never exponential notation (toPrecision() with
+      // fewer digits than the integer part gave "1.2e+2"); at least the digits of the integer part, next prefix when the
+      // rounding reaches 1000, "---" if not finite, prefixes p .. T. (Peak Out / Noise std labels.)
+      num = Number(num);
+      if(!isFinite(num)) return "---&nbsp;" + unit;
       var oom = num==0 ? 0 : Math.floor(  Math.log10(Math.abs(num))/3) ;
+      oom = Math.max(-4, Math.min(4, oom));
       var val = num/Math.pow(10,3*oom);
-      pre=Math.max(2,pre);
-      var txt = val.toPrecision(pre)+"&nbsp;"+units[oom.toString()] + unit;
-      return txt;
+      pre = Math.max(2, Math.min(21, Math.round(Number(pre)) || 3));
+      if(Math.abs(Number(val.toPrecision(pre))) >= 1000 && units[(oom+1).toString()] !== undefined) {
+        oom += 1;
+        val  = num/Math.pow(10,3*oom);
+      }
+      if(val != 0) pre = Math.min(21, Math.max(pre, Math.floor(Math.log10(Math.abs(val))) + 1));
+      var txt = val.toPrecision(pre);
+      while(/e/.test(txt) && pre < 21) txt = val.toPrecision(++pre);
+      if(/e/.test(txt)) txt = (Math.abs(val) < 1 ? 0 : val).toFixed(0);
+      return txt+"&nbsp;"+units[oom.toString()] + unit;
   }
+
+  // [RAW TRIGGER BEGIN] v0.1.5 (port of lock_in+pid 2.2.14 / 2.2.15 / 2.2.17, as scope++ 1.1.2; pure functions, also run by
+  // test/raw_trigger_sim.js): units of the scope trigger level and of the Y axis.
+  // Param trig_level: normalized volts (the page shows it multiplied by the scale of the trigger channel), or ADC counts
+  // in Raw Mode (dummy_osc_raw_mode = 1; the controller writes them to the threshold of the scope as they are, src/worker.c
+  // rp_osc_trig_level_v()). Before, the page converted the level with the volts scale and limited it to
+  // +-gui_reset_y_range/2 (+-1 count) also in Raw Mode, and the controller took the counts as volts.
+  function trigRaw(p) { return !!(p && Number(p.dummy_osc_raw_mode)); }
+  function trigLevelScale(p) {
+    if(trigRaw(p)) return 1;
+    var s = Number(p && (p.trig_source == 0 ? p.scale_ch1 : p.scale_ch2));
+    return (s > 0 && isFinite(s)) ? s : 1;
+  }
+  // half of the Y range of Reset Zoom / of the first plot: gui_reset_y_range/2 V (of the server), +-8192 counts in Raw Mode
+  function yResetHalf(p) {
+    if(trigRaw(p)) return 8192;
+    var y = Number(p && p.gui_reset_y_range) / 2;
+    return (y > 0 && isFinite(y)) ? y : 1;
+  }
+  // limits of the level in page units: +-gui_reset_y_range/2 V (of q, the server values, if given) or -8192..8191
+  function trigLevelLimits(p, q) {
+    if(trigRaw(p)) return [-8192, 8191];
+    var y = Number((q || p).gui_reset_y_range) / 2;
+    if(!(y > 0) || !isFinite(y)) y = 1;
+    return [-y, y];
+  }
+  // page value (V or counts) -> trig_level param, limited to trigLevelLimits(p, q); whole counts in Raw Mode. And back.
+  function pageToTrigLevel(v, p, q) {
+    var lim = trigLevelLimits(p, q);
+    v = Math.min(Math.max(Number(v), lim[0]), lim[1]);
+    return trigRaw(p) ? Math.round(v) : v / trigLevelScale(p);
+  }
+  function trigLevelToPage(level, p) { return Number(level) * trigLevelScale(p); }
+  // text of the Level field: whole counts in Raw Mode (Math.round: halves upwards, as src/fpga.c
+  // osc_fpga_cnv_cnt_to_trig_v()), V rounded to trigLevelDecimals() (display only: the param keeps its value)
+  function trigLevelText(level, p) {
+    var v = trigLevelToPage(level, p);
+    return trigRaw(p) ? Math.round(v) : Number(v.toFixed(trigLevelDecimals(p)));
+  }
+  // decimals of the level in volts: one more than the step of one ADC count needs (5 with +-1 V, 4 with HV / probe x10)
+  function trigLevelDecimals(p) {
+    var y = Number(p && p.gui_reset_y_range) / 2;
+    if(!(y > 0) || !isFinite(y)) y = 1;
+    return Math.max(0, Math.min(12, Math.ceil(-Math.log10(y / 8192)) + 1));
+  }
+  // trig_level when Raw Mode is switched (counts <-> normalized V), so the scope triggers at about the same point:
+  // counts = V_norm * 8192 / max_norm, with max_norm = (gui_reset_y_range / 2) / max(scale_ch1, scale_ch2), the ADC
+  // full scale at gain 1 (src/main.c get_scales()). (The calibration offset of the input, a few counts, is not known
+  // by the page.)
+  function rawCountsPerVolt(p) {
+    var smax = Math.max(Number(p.scale_ch1) || 0, Number(p.scale_ch2) || 0);
+    var maxnorm = (smax > 0) ? Number(p.gui_reset_y_range) / 2 / smax : 1;
+    if(!(maxnorm > 0) || !isFinite(maxnorm)) maxnorm = 1;
+    return 8192 / maxnorm;
+  }
+  function trigLevelForRaw(level, p, to_raw) {
+    var v = Number(level), k = rawCountsPerVolt(p);
+    if(!isFinite(v)) return 0;
+    return to_raw ? Math.max(-8192, Math.min(8191, Math.round(v * k))) : v / k;
+  }
+  // units of the page in Raw Mode (v0.1.5): Measure V / Vpp -> int / intpp, Level V -> counts, Y axis [int]
+  function rawUnits(raw) {
+    return { meas: raw ? 'int' : 'V', meas_pp: raw ? 'intpp' : 'Vpp', level: raw ? 'counts' : 'V',
+             ytitle: raw ? 'Voltage [ int ]' : 'Voltage [ V ]', y: raw ? 'counts' : 'V' };
+  }
+  // [RAW TRIGGER END]
 
   function set_bar(dispname,val,nbits) {
     var bar   = $('#'+dispname+'_bar');
@@ -2035,7 +2126,7 @@
     if(!params.local) return 0;
     var set_raw  =  $('#dummy_osc_raw_mode').data('checked');
 
-    var scl = 1/8191;
+    var scl = 1/8192;   // v0.1.5: internal signals: nominal 8192 counts = 1 V (was 1/8191)
     if(set_raw) scl = 1;
 
 
@@ -2731,7 +2822,7 @@
 
   function initPlot(init_params) {
     var plot_holder = $('#plot_holder');
-    var ymax = init_params.gui_reset_y_range / 2;
+    var ymax = yResetHalf(init_params);   // v0.1.5: +-8192 counts in Raw Mode
     var ymin = ymax * -1;
 
     // Load received params
@@ -2917,6 +3008,40 @@
 
   // keep_unsent: true for server responses (POST/GET), keeps the unsent user changes in params.local and in
   // the controls (params.original keeps the server values, so the next sendParams() sends them)
+  // v0.1.5: warning when the controller does not use the user calibration of the EEPROM (src/calib.c: format not
+  // recognised or values out of range -> factory zone or nominal values; the line "Calibration: ..." of the log says why)
+  function calibWarn(status) {
+    var s = Number(status), t = '';
+    if(s === 2) t = 'Calibration not recognised: using nominal values (1 V / 20 V)';
+    else if(s === 1) t = 'User calibration not valid: using the factory calibration';
+    $('#calib_warn').text(t).attr('title', t ? 'See the line "Calibration: ..." of the log of the App '+
+                                         '(/var/log/redpitaya_nginx/debug.log)' : '').toggle(t !== '');
+  }
+
+  // v0.1.5: units of the page in Raw Mode (rawUnits(), [RAW TRIGGER])
+  var last_raw_mode = null;
+  function applyRawUnits(raw) {
+    var u = rawUnits(raw);
+    $('#info_ch1_min,#info_ch1_max,#info_ch1_avg,#info_ch2_min,#info_ch2_max,#info_ch2_avg').next('.unit').text(u.meas);
+    $('#info_ch1_amp,#info_ch2_amp').next('.unit').text(u.meas_pp);
+    $('#trig_lev_units').text(u.level);
+    $('#ytitle').text(u.ytitle);
+  }
+  // Y axis of Reset Zoom in the units of Raw Mode (+-8192 counts) or volts, and the trigger slider
+  function rawModeRescaleY() {
+    if(!plot || !params.local) return;
+    var ymax = yResetHalf(params.local);
+    applyRawUnits(trigRaw(params.local));
+    $.extend(true, plot_options, { yaxis: { min: -ymax, max: ymax } });
+    var options = plot.getOptions();
+    options.yaxes[0].min = -ymax;
+    options.yaxes[0].max = ymax;
+    plot.setupGrid();
+    plot.draw();
+    updateRanges();
+    updateTriggerSlider();
+  }
+
   function loadParams(orig_params, keep_unsent) {
     if(! $.isPlainObject(orig_params)) {
       return;
@@ -2975,8 +3100,8 @@
     $('#trig_mode').val(params.original.trig_mode);
     $('#trig_source').val(params.original.trig_source);
     $('#trig_edge').val(params.original.trig_edge);
-    var scale = (params.original.trig_source == 0 ? params.original.scale_ch1 : params.original.scale_ch2);
-    $('#trig_level').val(floatToLocalString(params.original.trig_level * scale));
+    // v0.1.5: V or counts (Raw Mode), [RAW TRIGGER]
+    $('#trig_level').val(floatToLocalString(trigLevelText(params.original.trig_level, params.original)));
 
     if ((refresh_counter++ % meas_panel_dec) == 0) {
         $('#info_ch1_min').html(floatToLocalString(shortenFloat(params.original.meas_min_ch1)));
@@ -3139,6 +3264,15 @@
     }else{
       $('#dummy_osc_raw_mode').removeClass('btn-primary').addClass('btn-default').data('checked',false);
     }
+    // v0.1.5: units of Measure / Level / Y title by Raw Mode; Y axis in the new units if Raw Mode changed elsewhere
+    // (another tab, Config load, restore). params.original holds the unsent changes here.
+    applyRawUnits(trigRaw(params.original));
+    if(last_raw_mode !== null && last_raw_mode !== trigRaw(params.original)) {
+      last_raw_mode = trigRaw(params.original);
+      setTimeout(rawModeRescaleY, 0);   // after loadParams() (params.local complete)
+    }
+    last_raw_mode = trigRaw(params.original);
+    if(orig_params.calib_status !== undefined) calibWarn(orig_params.calib_status);
     if (params.original.dummy_osc_lockin_mode){             // dummy_osc_lockin_mode
       $('#dummy_osc_lockin_mode').removeClass('btn-default').addClass('btn-primary').data('checked',true);
     }else{
@@ -3502,9 +3636,8 @@
   // Add a data series for the trigger level line
   function addTriggerDataSet(dsets) {
 
-    // Transform trigger level to real values
-    var scale = (params.local.trig_source == 0 ? params.local.scale_ch1 : params.local.scale_ch2);
-    var tlev = params.local.trig_level * scale;
+    // Transform trigger level to real values (v0.1.5: counts in Raw Mode, [RAW TRIGGER])
+    var tlev = trigLevelToPage(params.local.trig_level, params.local);
 
     // Don't add trigger dataset if trigger level is outside the visible area...
     if(plot) {
@@ -3661,7 +3794,7 @@
 
     $('#btn_ch1, #btn_ch2').data('checked', true).removeClass('btn-default').addClass('btn-primary');
 
-    var ymax = params.original.gui_reset_y_range / 2;
+    var ymax = yResetHalf(params.original);   // v0.1.5: +-8192 counts in Raw Mode
     var ymin = ymax * -1;
 
     $.extend(true, plot_options, {
@@ -3813,7 +3946,8 @@
     }
     updateTriggerSlider(y);
 
-    $('#trigger_tooltip').data('bs.tooltip').options.title = plot.getAxes().yaxis.c2p(y).toFixed(trigger_level_xdecimal_places);
+    $('#trigger_tooltip').data('bs.tooltip').options.title = (trigRaw(params.local) ?   // v0.1.5: whole counts in Raw Mode
+      Math.round(plot.getAxes().yaxis.c2p(y)).toString() : plot.getAxes().yaxis.c2p(y).toFixed(trigger_level_xdecimal_places));
     $('#trigger_tooltip').tooltip('show');
   }
 
@@ -3830,8 +3964,9 @@
         y = evt.clientY - this.getBoundingClientRect().top - plot.getPlotOffset().top;
       }
 
-      var scale = (params.local.trig_source == 0 ? params.local.scale_ch1 : params.local.scale_ch2);
-      params.local.trig_level = parseFloat(plot.getAxes().yaxis.c2p(y).toFixed(trigger_level_xdecimal_places)) / scale;
+      // v0.1.5: V or counts (Raw Mode), [RAW TRIGGER]
+      params.local.trig_level = pageToTrigLevel(parseFloat(plot.getAxes().yaxis.c2p(y).toFixed(trigger_level_xdecimal_places)),
+                                                params.local, params.original);
 
       updateTriggerSlider();
       redrawPlot();
@@ -3851,13 +3986,13 @@
     var canvas = $('#trigger_canvas')[0];
     var context = canvas.getContext('2d');
     var plot_offset = plot.getPlotOffset();
-    var ymax = params.original.gui_reset_y_range / 2;
-    var ymin = ymax * -1;
+    // v0.1.5: limits and level in V, or in counts in Raw Mode ([RAW TRIGGER])
+    var lim  = trigLevelLimits(params.local, params.original);
+    var ymax = lim[1];
+    var ymin = lim[0];
 
     // Transform trigger level to real values
-    // TODO: local or original params?
-    var scale = (params.local.trig_source == 0 ? params.local.scale_ch1 : params.local.scale_ch2);
-    var tlev = params.local.trig_level * scale;
+    var tlev = trigLevelToPage(params.local.trig_level, params.local);
 
     // If trigger level is outside the predefined ymin/ymax, change the level
 
@@ -3870,7 +4005,8 @@
 
     if(y === undefined) {
       if(update_input !== false) {
-        $('#trig_level').not(':focus').val(floatToLocalString(tlev));
+        $('#trig_level').not(':focus').val(floatToLocalString(trigRaw(params.local) ? Math.round(tlev) :
+                                                              Number(tlev.toFixed(trigLevelDecimals(params.local)))));
       }
       y = plot.getAxes().yaxis.p2c(tlev);
     }
@@ -3905,12 +4041,13 @@
 
   function updateRanges() {
     var xunit = (params.local.time_units == 0 ? 'μs' : (params.local.time_units == 1 ? 'ms' : 's'));
-    var yunit = 'V';
+    var yraw = trigRaw(params.local);   // v0.1.5: Raw Mode: counts
+    var yunit = yraw ? 'counts' : 'V';
     var axes = plot.getAxes();
     var xrange = axes.xaxis.max - axes.xaxis.min;
     var yrange = axes.yaxis.max - axes.yaxis.min;
-    var yminrange = 5e-3;  // Volts
-    var ymaxrange = params.original.gui_reset_y_range;
+    var yminrange = yraw ? 10 : 5e-3;  // Volts (counts in Raw Mode)
+    var ymaxrange = 2 * yResetHalf(params.local);
     var xmaxrange = 10.0;  // seconds
     var xminrange = 20e-9; // seconds
     var decimals = 0;
@@ -3924,7 +4061,7 @@
     }
     var seconds = (xunit == 'ns' ? 1e-9 : ( xunit == 'μs' ? 1e-6 : (xunit == 'ms' ? 1e-3 : 1)));
 
-    if(yrange < 1) {
+    if(yrange < 1 && !yraw) {
       yunit = 'mV';
       yrange *= 1000;
       ymaxrange *= 1000;
@@ -4472,7 +4609,8 @@
     <div class="container">
       <a id="btn_exit" class="pull-left" href="/index.html"><span class="glyphicon glyphicon-chevron-left" title="Exit" alt="Exit"></span></a>
       <img class="logo pull-left" src="../assets/images/logo_white.png">
-      <h2 class="page-title">dummy simulator</h2>
+      <!-- v0.1.5: #calib_warn: calibration of the board not recognised (src/calib.c, read-only param calib_status), see calibWarn() -->
+      <h2 class="page-title">dummy simulator (v0.1.5) <small id="calib_warn" style="display:none; color:#ffcc66;"></small></h2>
     </div>
   </div>
   <div class="container">

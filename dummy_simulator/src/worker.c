@@ -23,6 +23,7 @@
 
 #include "worker.h"
 #include "fpga.h"
+#include "sig_scale.h"   /* v0.1.5: scale of the signal shown on each channel */
 
 pthread_t *rp_osc_thread_handler = NULL;
 void *rp_osc_worker_thread(void *args);
@@ -44,6 +45,31 @@ int                  *rp_fpga_cha_signal, *rp_fpga_chb_signal;
 
 /* Calibration parameters read from EEPROM */
 rp_calib_params_t *rp_calib_params = NULL;
+
+/* v0.1.5: correction (counts added to the raw samples) of scope channels A and B: the ADC offset of the input shown
+ * (in1 / in2, also through "Input Signal") in the range of that input, minus the DAC offset of a signal routed to
+ * OUT1 / OUT2, 0 for the other signals (sig_scale.h). Before, the HV ADC offset of IN1 / IN2 of the EEPROM (2013
+ * layout only) was added to channel A / B for any signal, with the wrong sign. */
+static void rp_osc_calib_dc_offs(const rp_app_params_t *p, int32_t *cha_offs, int32_t *chb_offs)
+{
+    rp_sig_osc_scale(rp_calib_params, p, 0, NULL, cha_offs);
+    rp_sig_osc_scale(rp_calib_params, p, 1, NULL, chb_offs);
+}
+
+/* v0.1.5: trigger level for osc_fpga_update_params(), which converts volts to ADC counts with adc_max_v: the param
+ * trig_level is in normalized volts, or in Raw Mode (dummy_osc_raw_mode) in raw ADC counts, as the page shows them;
+ * then it is turned into the voltage that gives exactly those counts (same adc_max_v, correction of the channel and
+ * user offset as osc_fpga_update_params()). Before, the counts were taken as volts (port of lock_in+pid 2.2.14). */
+static float rp_osc_trig_level_v(const rp_app_params_t *p, float adc_max_v, int ch1_calib_dc_off, int ch2_calib_dc_off)
+{
+    float lev = p[TRIG_LEVEL_PARAM].value;
+    if(p[DUMMY_OSC_RAW_MODE].value > 0) {
+        int ch1 = (p[TRIG_SRC_PARAM].value == 0);   /* osc_fpga_update_params(): CH1 values for source 0 */
+        lev = osc_fpga_cnv_cnt_to_trig_v(lev, adc_max_v, ch1 ? ch1_calib_dc_off : ch2_calib_dc_off,
+                                         ch1 ? p[GEN_DC_OFFS_1].value : p[GEN_DC_OFFS_2].value);
+    }
+    return lev;
+}
 
 
 /*----------------------------------------------------------------------------------*/
@@ -245,6 +271,7 @@ void *rp_osc_worker_thread(void *args)
     rp_osc_meas_res_t ch1_meas, ch2_meas;
     float ch1_max_adc_v = 1, ch2_max_adc_v = 1;
     float max_adc_norm = osc_fpga_calc_adc_max_v(rp_calib_params->fe_ch1_fs_g_hi, 0);
+    int32_t fe_ch1_dc_offs = 0, fe_ch2_dc_offs = 0;   /* v0.1.5: of the signal shown (rp_osc_calib_dc_offs()) */
 
 
     pthread_mutex_lock(&rp_osc_ctrl_mutex);
@@ -269,17 +296,11 @@ void *rp_osc_worker_thread(void *args)
                 osc_fpga_cnv_time_range_to_dec(curr_params[TIME_RANGE_PARAM].value);
             time_vect_update = 1;
 
-            uint32_t fe_fsg1 = (curr_params[GAIN_CH1].value == 0) ?
-                    rp_calib_params->fe_ch1_fs_g_hi :
-                    rp_calib_params->fe_ch1_fs_g_lo;
-            ch1_max_adc_v =
-                    osc_fpga_calc_adc_max_v(fe_fsg1, (int)curr_params[PRB_ATT_CH1].value);
-
-            uint32_t fe_fsg2 = (curr_params[GAIN_CH2].value == 0) ?
-                    rp_calib_params->fe_ch2_fs_g_hi :
-                    rp_calib_params->fe_ch2_fs_g_lo;
-            ch2_max_adc_v =
-                    osc_fpga_calc_adc_max_v(fe_fsg2, (int)curr_params[PRB_ATT_CH2].value);
+            /* v0.1.5: full scale of the signal shown on each channel (sig_scale.h: in1 / in2 with their own range
+             * and probe, a signal routed to OUT1 / OUT2 the DAC, the rest nominal 1 V); it was the IN1 / IN2 full
+             * scale of channel A / B for any signal */
+            rp_sig_osc_scale(rp_calib_params, curr_params, 0, &ch1_max_adc_v, NULL);
+            rp_sig_osc_scale(rp_calib_params, curr_params, 1, &ch2_max_adc_v, NULL);
         }
 
         pthread_mutex_unlock(&rp_osc_ctrl_mutex);
@@ -307,6 +328,9 @@ void *rp_osc_worker_thread(void *args)
         }
 
 
+        if(curr_params != NULL)
+            rp_osc_calib_dc_offs(curr_params, &fe_ch1_dc_offs, &fe_ch2_dc_offs);
+
         if(fpga_update) {
             osc_fpga_reset();
             if(osc_fpga_update_params((curr_params[TRIG_MODE_PARAM].value == 0),
@@ -321,12 +345,13 @@ void *rp_osc_worker_thread(void *args)
                                        */
                                       /*curr_params[TRIG_DLY_PARAM].value,*/
                                       curr_params[MIN_GUI_PARAM].value,
-                                      curr_params[TRIG_LEVEL_PARAM].value,
+                                      rp_osc_trig_level_v(curr_params, max_adc_norm,
+                                                          fe_ch1_dc_offs, fe_ch2_dc_offs),
                                       curr_params[TIME_RANGE_PARAM].value,
                                       max_adc_norm, max_adc_norm,
-                                      rp_calib_params->fe_ch1_dc_offs,
+                                      fe_ch1_dc_offs,
                                       curr_params[GEN_DC_OFFS_1].value,
-                                      rp_calib_params->fe_ch2_dc_offs,
+                                      fe_ch2_dc_offs,
                                       curr_params[GEN_DC_OFFS_2].value,
                                       curr_params[PRB_ATT_CH1].value,
                                       curr_params[PRB_ATT_CH2].value,
@@ -572,8 +597,8 @@ void *rp_osc_worker_thread(void *args)
 
             rp_osc_meas_period(&ch1_meas, &ch2_meas, &rp_fpga_cha_signal[0],
                                &rp_fpga_chb_signal[0], dec_factor);
-            rp_osc_meas_convert(&ch1_meas, ch1_max_adc_v, rp_calib_params->fe_ch1_dc_offs);
-            rp_osc_meas_convert(&ch2_meas, ch2_max_adc_v, rp_calib_params->fe_ch2_dc_offs);
+            rp_osc_meas_convert(&ch1_meas, ch1_max_adc_v, fe_ch1_dc_offs);
+            rp_osc_meas_convert(&ch2_meas, ch2_max_adc_v, fe_ch2_dc_offs);
 
             rp_osc_set_meas_data(ch1_meas, ch2_meas);
             rp_osc_set_signals(rp_tmp_signals, SIGNAL_LENGTH-1);
@@ -641,6 +666,9 @@ int rp_osc_decimate(float **cha_signal, int *in_cha_signal,
     float *t = *time_signal;
     //lolo
     float cha_tmp,chb_tmp;
+    int32_t fe_ch1_dc_offs = 0, fe_ch2_dc_offs = 0;
+
+    rp_osc_calib_dc_offs(rp_osc_params, &fe_ch1_dc_offs, &fe_ch2_dc_offs);   /* v0.1.5 */
 
     /* If illegal take whole frame */
     if(t_stop <= t_start) {
@@ -687,11 +715,11 @@ int rp_osc_decimate(float **cha_signal, int *in_cha_signal,
 
 
         cha_tmp = osc_fpga_cnv_cnt_to_v(in_cha_signal[in_idx], ch1_max_adc_v,
-                                   rp_calib_params->fe_ch1_dc_offs,
+                                   fe_ch1_dc_offs,
                                    ch1_user_dc_off);
 
         chb_tmp = osc_fpga_cnv_cnt_to_v(in_chb_signal[in_idx], ch2_max_adc_v,
-                                           rp_calib_params->fe_ch2_dc_offs,
+                                           fe_ch2_dc_offs,
                                            ch2_user_dc_off);
 
         if( rp_osc_params[DUMMY_OSC_LOCKIN_MODE].value>0 ){
@@ -745,8 +773,12 @@ int rp_osc_decimate_partial(float **cha_out_signal, int *cha_in_signal,
 
     // lolo
     float cha_tmp,chb_tmp;
+    int32_t fe_ch1_dc_offs = 0, fe_ch2_dc_offs = 0;
 
     int curr_ptr;
+
+    rp_osc_calib_dc_offs(rp_osc_params, &fe_ch1_dc_offs, &fe_ch2_dc_offs);   /* v0.1.5 */
+
     /* check if we have reached currently acquired signals in FPGA */
     osc_fpga_get_wr_ptr(&curr_ptr, NULL);
 
@@ -775,11 +807,12 @@ int rp_osc_decimate_partial(float **cha_out_signal, int *cha_in_signal,
             break;
 
         cha_tmp = osc_fpga_cnv_cnt_to_v(cha_in_signal[in_idx], ch1_max_adc_v,
-                                        rp_calib_params->fe_ch1_dc_offs,
+                                        fe_ch1_dc_offs,
                                         ch1_user_dc_off);
 
+        /* v0.1.5: channel B with its own correction (it took the one of IN1 in long acquisitions) */
         chb_tmp = osc_fpga_cnv_cnt_to_v(chb_in_signal[in_idx], ch2_max_adc_v,
-                                        rp_calib_params->fe_ch1_dc_offs,
+                                        fe_ch2_dc_offs,
                                         ch2_user_dc_off);
 
         if( rp_osc_params[DUMMY_OSC_LOCKIN_MODE].value>0 ){
@@ -864,6 +897,16 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
     int smpl_cnt;
     int iter;
     int time_range = 0;
+    /* v0.1.5: corrections of the signals shown (sig_scale.h); Raw Mode: the plain integers */
+    int raw_mode = (rp_osc_params[DUMMY_OSC_RAW_MODE].value > 0);
+    int32_t fe_ch1_dc_offs = 0, fe_ch2_dc_offs = 0;
+    /* v0.1.5: full scale of the normalized volts of trig_level / min_y_norm / max_y_norm (osc_fpga_update_params()
+     * converts the level with it, rp_osc_worker_thread(); the page multiplies by scale_chX = chX full scale /
+     * max_adc_norm): a normalized value is counts * max_adc_norm / 8192 (it was counts / 8192: only right with a full
+     * scale of exactly 1 V; port of lock_in+pid 2.2.15) */
+    float max_adc_norm = osc_fpga_calc_adc_max_v(rp_calib_params->fe_ch1_fs_g_hi, 0);
+
+    rp_osc_calib_dc_offs(orig_params, &fe_ch1_dc_offs, &fe_ch2_dc_offs);   /* (ranges / switches of orig_params) */
 
     TRACE("WORKER LOLO AUTO START: %d\n", 1);
 
@@ -877,9 +920,9 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
 
         osc_fpga_reset();
         osc_fpga_update_params(1, 0, 0, 0, 0, time_range, ch1_max_adc_v, ch2_max_adc_v,
-                   rp_calib_params->fe_ch1_dc_offs,
+                   fe_ch1_dc_offs,
                    0,
-                   rp_calib_params->fe_ch2_dc_offs,
+                   fe_ch2_dc_offs,
                    0,
                    ch1_probe_att, ch2_probe_att, ch1_gain, ch2_gain, 0);
 
@@ -916,9 +959,9 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
                 cha_smpl = -1 * ((cha_smpl ^ ((1<<c_osc_fpga_adc_bits)-1))+1);
             if(chb_smpl & (1<<(c_osc_fpga_adc_bits-1)))
                 chb_smpl = -1 * ((chb_smpl ^ ((1<<c_osc_fpga_adc_bits)-1))+1);
-            if(rp_osc_params[DUMMY_OSC_RAW_MODE].value==0){ // LOLO
-                cha_smpl = cha_smpl + rp_calib_params->fe_ch1_dc_offs;
-                chb_smpl = chb_smpl + rp_calib_params->fe_ch2_dc_offs;
+            if(!raw_mode){ // LOLO
+                cha_smpl = cha_smpl + fe_ch1_dc_offs;
+                chb_smpl = chb_smpl + fe_ch2_dc_offs;
             } else{
 
             } // LOLO
@@ -1008,8 +1051,9 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
             orig_params[MIN_Y_NORM].value = min_y ;
             orig_params[MAX_Y_NORM].value = max_y ;
         }else{
-            orig_params[MIN_Y_NORM].value = min_y / (float)(1 << (c_osc_fpga_adc_bits - 1));
-            orig_params[MAX_Y_NORM].value = max_y / (float)(1 << (c_osc_fpga_adc_bits - 1));
+            /* v0.1.5: x max_adc_norm (see its declaration) */
+            orig_params[MIN_Y_NORM].value = min_y * max_adc_norm / (float)(1 << (c_osc_fpga_adc_bits - 1));
+            orig_params[MAX_Y_NORM].value = max_y * max_adc_norm / (float)(1 << (c_osc_fpga_adc_bits - 1));
         }
 
 
@@ -1036,25 +1080,23 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
             max_y = max_cha;
             trig_src_ch = 0;
             max_adc_v = ch1_max_adc_v;
-            calib_dc_off = rp_calib_params->fe_ch1_dc_offs;
+            calib_dc_off = fe_ch1_dc_offs;
         } else {
             min_y = min_chb;
             max_y = max_chb;
             trig_src_ch = 1;
             max_adc_v = ch2_max_adc_v;
-            calib_dc_off = rp_calib_params->fe_ch2_dc_offs;
+            calib_dc_off = fe_ch2_dc_offs;
         }
         trig_level = (max_y + min_y) >> 1;
         TRACE("AUTO: trig level: %d\n", trig_level);
         TRACE("AUTO: min,max: %d  %d\n", min_y, max_y);
 
-        if(rp_osc_params[DUMMY_OSC_RAW_MODE].value>0){ // LOLO
-            trig_level_v = (((trig_level) * max_adc_v)/
-                            (float)(1<<(c_osc_fpga_adc_bits-1))) ;
-        }else{
-            trig_level_v = (((trig_level + calib_dc_off) * max_adc_v)/
-                            (float)(1<<(c_osc_fpga_adc_bits-1))) ;
-        }
+        /* v0.1.5: threshold = the raw counts of the middle of the signal (trig_level is in raw counts in Raw Mode, with
+         * the correction otherwise): the voltage that osc_fpga_cnv_v_to_cnt() turns into exactly them (it was off by
+         * the correction, once or twice) */
+        trig_level_v = osc_fpga_cnv_cnt_to_trig_v((float)(raw_mode ? trig_level : trig_level - calib_dc_off),
+                                                  max_adc_v, calib_dc_off, 0);
         int loc_max = INT_MIN;
         int loc_min = INT_MAX;
 
@@ -1070,9 +1112,9 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
             osc_fpga_reset();
             osc_fpga_update_params(0, trig_src_ch, 0, 0, trig_level_v, time_range,
                                    ch1_max_adc_v, ch2_max_adc_v,
-                                   rp_calib_params->fe_ch1_dc_offs,
+                                   fe_ch1_dc_offs,
                                    0,
-                                   rp_calib_params->fe_ch2_dc_offs,
+                                   fe_ch2_dc_offs,
                                    0,
                                    ch1_probe_att, ch2_probe_att, ch1_gain, ch2_gain, en_avg_at_dec);
 
@@ -1136,11 +1178,16 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
                 orig_params[TIME_RANGE_PARAM].value = time_range;
                 orig_params[TRIG_SRC_PARAM].value   = trig_src_ch;
 
+                /* v0.1.5: loc_max / loc_min are raw counts. Raw Mode: whole counts (floor(x + 0.5), as the page);
+                 * volts: the normalized voltage that the acquisition path (osc_fpga_cnv_v_to_cnt() with
+                 * max_adc_norm, the correction and the user offset of the channel) turns into those raw counts (it
+                 * was counts / 8192, without the full scale or the correction) */
                 if(rp_osc_params[DUMMY_OSC_RAW_MODE].value>0){  // LOLO
-                    orig_params[TRIG_LEVEL_PARAM].value =((float)(loc_max + loc_min))/2 ;
+                    orig_params[TRIG_LEVEL_PARAM].value = floorf((float)(loc_max + loc_min) / 2 + 0.5f);
                 }else{
-                    orig_params[TRIG_LEVEL_PARAM].value = ((float)(loc_max + loc_min))/2 /
-                                            (float)(1<<(c_osc_fpga_adc_bits-1));
+                    orig_params[TRIG_LEVEL_PARAM].value =
+                        osc_fpga_cnv_cnt_to_trig_v((float)(loc_max + loc_min) / 2, max_adc_norm, calib_dc_off,
+                                                   (trig_src_ch == 0) ? ch1_user_dc_off : ch2_user_dc_off);
                 }
 
 
@@ -1183,8 +1230,9 @@ int rp_osc_auto_set(rp_app_params_t *orig_params,
                     orig_params[MIN_Y_NORM].value = min_y ;
                     orig_params[MAX_Y_NORM].value = max_y ;
                 }else{
-                    orig_params[MIN_Y_NORM].value = min_y / (float)(1 << (c_osc_fpga_adc_bits - 1));
-                    orig_params[MAX_Y_NORM].value = max_y / (float)(1 << (c_osc_fpga_adc_bits - 1));
+                    /* v0.1.5: x max_adc_norm (see its declaration) */
+                    orig_params[MIN_Y_NORM].value = min_y * max_adc_norm / (float)(1 << (c_osc_fpga_adc_bits - 1));
+                    orig_params[MAX_Y_NORM].value = max_y * max_adc_norm / (float)(1 << (c_osc_fpga_adc_bits - 1));
                 }
 
                 // For POST response ...
@@ -1356,6 +1404,10 @@ inline float rp_osc_meas_cnv_cnt(float data, float adc_max_v)
 /*----------------------------------------------------------------------------------*/
 int rp_osc_meas_convert(rp_osc_meas_res_t *ch_meas, float adc_max_v, int32_t cal_dc_offs)
 {
+    /* v0.1.5: Raw Mode shows the integers of the FPGA as they are (the traces had no offset, the Measure table added
+     * the calibration correction; port of lock_in+pid 2.2.17) */
+    if(rp_osc_params[DUMMY_OSC_RAW_MODE].value > 0)
+        cal_dc_offs = 0;
     ch_meas->min = rp_osc_meas_cnv_cnt(ch_meas->min+cal_dc_offs, adc_max_v);
     ch_meas->max = rp_osc_meas_cnv_cnt(ch_meas->max+cal_dc_offs, adc_max_v);
     ch_meas->amp = rp_osc_meas_cnv_cnt(ch_meas->amp, adc_max_v);
