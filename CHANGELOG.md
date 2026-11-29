@@ -64,9 +64,11 @@
     ADC offset subtracted (it was added), LV offset in LV. Gen2: DAC full scale 2 V
   - Volts of the Scope by the signal shown (`src/sig_scale.h`, Raw Mode off): in1 / in2 (also *Input Signal* with
     Input in1 / in2) with the full scale of that input (range x probe) and its ADC offset; *Input Signal* with
-    in1+in2 / in1-in2 the mean IN1 / IN2 full scale; a signal routed to Out1 / Out2 (same source in `dummy_out1_sw` /
-    `dummy_out2_sw`, e.g. *Output*) the DAC full scale and offset of that output (volts at the connector); everything
-    else (Simulated Ramp / Output not routed, Peak Out, noises, Drift, Baseline) nominal 8192 counts = 1 V. Before,
+    in1+in2 / in1-in2 the mean IN1 / IN2 full scale; the dedicated output signals *Output* and *Simulated Output*
+    (the role of ctrl_A / ctrl_B of the lock-in Apps) the DAC full scale of the output they go to, with its offset
+    when routed by `dummy_out1_sw` / `dummy_out2_sw` (volts at the connector; not routed: OUT1 DAC, offset 0);
+    everything else, also when routed to Out1 / Out2 (Simulated Ramp, LPF / HPF, noises, Peak Out, Drift, Baseline),
+    nominal 8192 counts = 1 V (rule of the user for the lock-in Apps). Before,
     channel A / B used the IN1 / IN2 full scale and offset for any signal (Simulated Ramp x20 with Ch1 HV)
   - Raw Mode = plain integers everywhere: Measure without correction (`int` / `intpp`), trigger level in ADC counts
     (it was taken as volts), Y axis +-8192 counts / label in counts / `Voltage [ int ]`; switches of the Scope /
@@ -74,5 +76,5 @@
   - AUTO: trigger level and Y range with the real full scale and the exact raw threshold
   - *Peak Out* / *Noise std* labels: nominal 1/8192 V per count (was 1/8191); `format_oom()` without exponential
     notation (bug 11 of the lock-in Apps: e.g. -5 counts gave `-6.1e+2 uV`)
-  - Tests (new `dummy_simulator/test/`): `calib_test.c` 38/38, `trig_level_test.c`, `sig_scale_test.c` 105/105,
+  - Tests (new `dummy_simulator/test/`): `calib_test.c` 38/38, `trig_level_test.c`, `sig_scale_test.c` 107/107,
     `raw_trigger_sim.js` 54/54

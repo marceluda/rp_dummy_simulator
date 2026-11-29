@@ -82,11 +82,21 @@ int main(void)
     kind = osc(&g2, &s, 0, 7, &k, &o);   /* OscA 7 = Output */
     CHECK(kind == RP_SIG_KIND_OUT && o == -290, "OscA Output on OUT1");
     kind = osc(&g2, &s, 1, 0, &k, &o);   /* Simulated Output, not routed */
-    CHECK(kind == RP_SIG_KIND_NOM && k == 1.0 && o == 0, "Simulated Output not routed: nominal");
+    CHECK(kind == RP_SIG_KIND_OUT && fabs(k - 2.3210) < 1e-4 && o == 0, "Simulated Output not routed: OUT1 DAC, no offset");
     s.out2_sw = 8; kind = osc(&g2, &s, 1, 0, &k, &o);
     CHECK(kind == RP_SIG_KIND_OUT && fabs(k - 2.3234) < 1e-4 && o == -301, "Simulated Output on OUT2: k %g o %d", k, o);
     s.out1_sw = 7; kind = osc(&rp2, &s, 0, 0, &k, &o);
-    CHECK(kind == RP_SIG_KIND_OUT && fabs(k - 1.0489) < 1e-4 && o == 0, "Simulated Ramp on OUT1 (RP2): k %g", k);
+    CHECK(kind == RP_SIG_KIND_NOM && k == 1.0 && o == 0, "Simulated Ramp routed to OUT1: nominal (build 10), k %g", k);
+    kind = osc(&g2, &s, 1, 1, &k, &o);   /* Output with out1_sw 7, out2_sw 8: not routed */
+    CHECK(kind == RP_SIG_KIND_OUT && fabs(k - 2.3210) < 1e-4 && o == 0, "Output not routed: OUT1 DAC, no offset");
+    for(sw = 2; sw <= 8; sw++) {          /* every non-dedicated source routed to OUT1 / OUT2: nominal */
+        static const int osc_of_out[9] = { -1, -1, -1, -1, 4, 5, 9, 10, -1 };
+        if(osc_of_out[sw] < 0) continue;
+        s.out1_sw = sw; s.out2_sw = sw;
+        kind = osc(&g2, &s, 0, osc_of_out[sw], &k, &o);
+        CHECK(kind == RP_SIG_KIND_NOM && k == 1.0 && o == 0, "out_sw %d routed, shown on OscA %d: nominal", sw, osc_of_out[sw]);
+    }
+    s.out2_sw = 8;
     s.out1_sw = 2; kind = osc(&rp2, &s, 0, 2, &k, &o);
     CHECK(kind == RP_SIG_KIND_INPUT && o == 210, "in1 routed to OUT1 stays an input");
     s.out1_sw = 1; s.out2_sw = 1; kind = osc(&g2, &s, 1, 1, &k, &o);
@@ -97,7 +107,8 @@ int main(void)
     for(ch = 0; ch < 2; ch++)
         for(sw = 0; sw < 32; sw++) {
             int sig = rp_sig_of_osc_sw(ch, sw);
-            if(sig == RP_SIG_IN1 || sig == RP_SIG_IN2 || sig == RP_SIG_SIGNAL_IN || sig == RP_SIG_SALIDA)
+            if(sig == RP_SIG_IN1 || sig == RP_SIG_IN2 || sig == RP_SIG_SIGNAL_IN || sig == RP_SIG_SALIDA ||
+               sig == RP_SIG_SIMUL)
                 continue;
             kind = osc(&g2, &s, ch, sw, &k, &o);
             CHECK(kind == RP_SIG_KIND_NOM && k == 1.0 && o == 0, "ch %d sw %d: kind %d k %g o %d", ch, sw, kind, k, o);

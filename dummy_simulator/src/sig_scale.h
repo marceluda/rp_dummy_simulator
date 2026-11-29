@@ -16,12 +16,15 @@
  *  - "Input Signal" with Input = in1+in2 / in1-in2 (the only combinations of the two inputs): the mean of the IN1 and
  *    IN2 full scales of the range in use (times the probe attenuation); IN1 and IN2 with different range or probe: the
  *    mean of the LV full scales without probe factor (approximate). c = 0. Kind MEAN.
- *  - A signal that is the integer of a DAC (the same source selected by dummy_out1_sw / dummy_out2_sw: Output,
- *    Simulated Output, Simulated Ramp, Out of LPF / HPF, Added Noise; first OUT1, then OUT2): full scale of that DAC
- *    (be_chX_fs = FS_DAC / gainCalc, 2 V chip on Gen2 boards) and its offset (c = -be_chX_dc_offs, official library:
- *    n = V*8192/FS + offset): the volts at the connector. Kind OUT.
- *  - Everything else (the same signals when they are not routed to an output, Peak Out, Normal Noise, Drift,
- *    Baseline, "0"): the NOMINAL factory conversion, 8192 counts = 1 V, c = 0, the same on every board. Kind NOM.
+ *  - The dedicated output signals of the simulator, "Output" (salida) and "Simulated Output" (simul), the role of
+ *    ctrl_A / ctrl_B in the lock-in Apps: full scale of the DAC they go to (be_chX_fs = FS_DAC / gainCalc, 2 V chip on
+ *    Gen2 boards). Routed directly by dummy_out1_sw / dummy_out2_sw (first OUT1, then OUT2): that DAC and its offset
+ *    (c = -be_chX_dc_offs, official library: n = V*8192/FS + offset), the volts at the connector. Not routed: the
+ *    OUT1 DAC (the bench routes the response to Out1), c = 0. Kind OUT.
+ *  - Everything else, ALSO WHEN IT IS ROUTED TO OUT1 / OUT2 (Simulated Ramp, Out of LPF / HPF, Added Noise, Peak Out,
+ *    Normal Noise, Drift, Baseline, "0"): the NOMINAL factory conversion, 8192 counts = 1 V, c = 0, the same on every
+ *    board. Kind NOM. (Rule of the user for the lock-in Apps: routed references nominal, only ctrl_A / ctrl_B with
+ *    the DAC; build 10 of 0.1.5, build 9 gave the DAC scale to any routed signal.)
  *
  * Before v0.1.5 channel A used the IN1 and channel B the IN2 full scale and ADC offset for ANY signal (e.g. the
  * Simulated Ramp x20 with Ch1 HV), with the 2013 layout of the EEPROM only (wrong on Gen2 boards).
@@ -49,7 +52,7 @@ enum {
 /* kind of scale (rp_sig_scale()) */
 #define RP_SIG_KIND_INPUT  0   /* calibration of one input (in1 / in2) */
 #define RP_SIG_KIND_MEAN   1   /* mean of the IN1 / IN2 full scales (in1+in2, in1-in2), no offset */
-#define RP_SIG_KIND_OUT    2   /* DAC of the output the signal goes to */
+#define RP_SIG_KIND_OUT    2   /* DAC of the output Output / Simulated Output go to */
 #define RP_SIG_KIND_NOM    3   /* everything else: nominal 8192 counts = 1 V, offset 0 */
 
 /* settings that choose the scale */
@@ -141,15 +144,18 @@ static inline int rp_sig_scale(const rp_calib_params_t *c, const rp_sig_sel_t *s
         *offs = 0;
         return RP_SIG_KIND_MEAN;
     }
-    if(sig != RP_SIG_ZERO && sig != RP_SIG_INT) {
+    if(sig == RP_SIG_SALIDA || sig == RP_SIG_SIMUL) {
         const int direct[2] = { rp_sig_of_out_sw(s->out1_sw), rp_sig_of_out_sw(s->out2_sw) };
         for(d = 0; d < 2; d++) {
-            if(direct[d] == sig) {     /* the integer of that DAC: its full scale and offset */
+            if(direct[d] == sig) {     /* routed: the integer of that DAC, its full scale and offset */
                 *fs_v = rp_sig_fs_v(d ? c->be_ch2_fs : c->be_ch1_fs);
                 *offs = -(d ? c->be_ch2_dc_offs : c->be_ch1_dc_offs);
                 return RP_SIG_KIND_OUT;
             }
         }
+        *fs_v = rp_sig_fs_v(c->be_ch1_fs);   /* not routed: OUT1 DAC, no offset */
+        *offs = 0;
+        return RP_SIG_KIND_OUT;
     }
     *fs_v = 1.0;    /* everything else: nominal 8192 counts = 1 V */
     *offs = 0;

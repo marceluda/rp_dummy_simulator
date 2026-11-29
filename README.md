@@ -54,8 +54,9 @@ signal the device is sending to the simulator and the response of the system.
 
 The simulator works with integers (-8192..8191) and does not depend on the calibration. Only the volts shown on the
 Scope do (Raw Mode off): `in1` / `in2` (and *Input Signal* with Input `in1` / `in2`) use the calibration of that input
-read from the EEPROM (range, probe, ADC offset), a signal routed to `Out1` / `Out2` (e.g. `Output`) the calibration of
-that DAC (the volts at the connector), and every other signal the nominal 8192 counts = 1 V. Raw Mode shows the plain
+read from the EEPROM (range, probe, ADC offset), `Output` / `Simulated Output` the calibration of the DAC they are
+routed to (the volts at the connector), and every other signal (also when routed to an output) the nominal 8192 counts
+= 1 V. Raw Mode shows the plain
 integers everywhere (traces, Measure, trigger level in counts). If the calibration of the board is not recognised a
 warning appears next to the title and nominal values are used.
 
