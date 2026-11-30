@@ -16,7 +16,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Oscilloscope+Dummy (v0.1.5)</title>
+  <title>Oscilloscope+Dummy (v0.1.6)</title>
   <link href="../assets/bootstrap-3.0.0/css/bootstrap.css" rel="stylesheet" type="text/css">
   <link href="../assets/style.css?6" rel="stylesheet" type="text/css">
   <script src="../assets/bootstrap-3.0.0/js/jquery.js"></script>
@@ -50,7 +50,11 @@
   var stop_app_url = root_url + '/bazaar?stop=';
   var get_url = root_url + '/data';
   var post_url = root_url + '/data';
-  var upload_url = root_url + '/upload_gen_ch';  // The channel number is added automatically
+  // Upload of an arbitrary waveform: location of the App (OS 2.07 removed the global /upload_gen_chN of the
+  // OS); the global one if the App location answers 404/405 (nginx not restarted after installing the App).
+  // The channel number is added automatically
+  var upload_url = root_url + '/' + app_id + '/upload_gen_ch';
+  var upload_url_global = root_url + '/upload_gen_ch';
 
   var update_interval = 50;              // Update interval for PC, milliseconds
   var update_interval_mobdev = 500;      // Update interval for mobile devices, milliseconds
@@ -4222,7 +4226,13 @@
     file_elem.hide();
     hint_elem.html('Uploading file...');
 
-    $.post(upload_url + channel, $('#uploaded_file_content').val(), function(dresult) {
+    var upload_data = $('#uploaded_file_content').val();
+    $.post(upload_url + channel, upload_data).then(null, function(xhr) {
+      if(xhr.status == 404 || xhr.status == 405)
+        return $.post(upload_url_global + channel, upload_data);
+      return xhr;
+    })
+    .done(function(dresult) {
       if($.type(dresult) == 'string' && dresult.trim() == 'OK') {
         $('#upload_form')[0].reset();
         $('#modal_upload').modal('hide');
@@ -4610,7 +4620,7 @@
       <a id="btn_exit" class="pull-left" href="/index.html"><span class="glyphicon glyphicon-chevron-left" title="Exit" alt="Exit"></span></a>
       <img class="logo pull-left" src="../assets/images/logo_white.png">
       <!-- v0.1.5: #calib_warn: calibration of the board not recognised (src/calib.c, read-only param calib_status), see calibWarn() -->
-      <h2 class="page-title">dummy simulator (v0.1.5) <small id="calib_warn" style="display:none; color:#ffcc66;"></small></h2>
+      <h2 class="page-title">dummy simulator (v0.1.6) <small id="calib_warn" style="display:none; color:#ffcc66;"></small></h2>
     </div>
   </div>
   <div class="container">

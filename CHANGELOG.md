@@ -78,3 +78,12 @@
     notation (bug 11 of the lock-in Apps: e.g. -5 counts gave `-6.1e+2 uV`)
   - Tests (new `dummy_simulator/test/`): `calib_test.c` 38/38, `trig_level_test.c`, `sig_scale_test.c` 107/107,
     `raw_trigger_sim.js` 54/54
+
+## v0.1.6
+  - FIXED upload of an arbitrary waveform (button *Upload* of OUT1 / OUT2) on Red Pitaya OS 2.07, as scope++ 1.1.3: the
+    OS removed the global `/upload_gen_ch1` / `/upload_gen_ch2`; the App declares `POST /dummy_simulator/upload_gen_ch1|2`
+    in `nginx.conf` (same result as the OS 2.04 ones, in Lua) and the page falls back to the global location on 404 /
+    405. Restart nginx after installing.
+  - Version in the page title and heading (they still said 0.1.5)
+  - Tested on RP2 (OS 2.07, App location) and RP1 (OS 2.04: fallback to the global location before restarting nginx,
+    App location after; same file as the OS location). Simulation unchanged.
