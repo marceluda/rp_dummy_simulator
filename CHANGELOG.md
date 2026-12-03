@@ -87,3 +87,10 @@
   - Version in the page title and heading (they still said 0.1.5)
   - Tested on RP2 (OS 2.07, App location) and RP1 (OS 2.04: fallback to the global location before restarting nginx,
     App location after; same file as the OS location). Simulation unchanged.
+
+## v0.1.7
+  - FIXED icon of the App in the App menu of Red Pitaya OS 2.07: the menu loads `dummy_simulator/info/icon/128.png`
+    (2.04 read `info/icon.png`), so the App was shown without its icon. New `resources/logo.svg` ("Simulator" with the
+    simulated peak), rendered with Inkscape (`--export-area-page`) to `info/icon/128.png`, `256.png` and `512.png`.
+    `info/icon.png` (and `icon_DEBUG.png` / `icon_RELOAD.png`) kept for OS 2.04 and older. Checked in the App menu
+    of RP2 (OS 2.07).
